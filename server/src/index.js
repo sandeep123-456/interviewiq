@@ -8,6 +8,7 @@ const authRoutes = require('./routes/auth');
 const interviewRoutes = require('./routes/interviews');
 const statsRoutes = require('./routes/stats');
 const resumeRoutes = require('./routes/resumes');
+const problemRoutes = require('./routes/problems');
 
 const app = express();
 
@@ -26,6 +27,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/interviews', interviewRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/resumes', resumeRoutes);
+app.use('/api/problems', problemRoutes);
 // Koi unknown route
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 
