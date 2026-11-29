@@ -2,20 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import { api } from '../lib/api';
+import { BROWSER_LANGUAGES, preloadPython, runInBrowser, sameOutput } from '../lib/runner';
 
 const LANGS = [
   { value: 'python', label: 'Python' },
   { value: 'javascript', label: 'JavaScript' },
   { value: 'java', label: 'Java' },
 ];
-
-const VERDICT = {
-  ACCEPTED: { label: 'Accepted', cls: 'bg-mint/25' },
-  WRONG_ANSWER: { label: 'Wrong answer', cls: 'bg-coral/20' },
-  TIME_LIMIT: { label: 'Time limit exceeded', cls: 'bg-coral/20' },
-  RUNTIME_ERROR: { label: 'Runtime error', cls: 'bg-coral/20' },
-  COMPILE_ERROR: { label: 'Compile error', cls: 'bg-coral/20' },
-};
 
 function formatDate(iso) {
   return new Date(iso).toLocaleString('en-IN', {
@@ -26,11 +19,27 @@ function formatDate(iso) {
   });
 }
 
+function List({ title, items }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="mt-4">
+      <p className="text-sm font-semibold">{title}</p>
+      <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+        {items.map((t, i) => (
+          <li key={i}>{t}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Block({ label, text }) {
   return (
     <div>
       <p className="text-xs font-semibold text-muted">{label}</p>
-      <pre className="mt-1 max-h-40 overflow-auto rounded-lg bg-chalk p-2 text-xs">{text || '(empty)'}</pre>
+      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-chalk p-2 text-xs">
+        {text || '(empty)'}
+      </pre>
     </div>
   );
 }
@@ -42,8 +51,10 @@ export default function Problem() {
   const [loadError, setLoadError] = useState('');
   const [language, setLanguage] = useState('python');
   const [codes, setCodes] = useState({}); // har language ka apna code
-  const [busy, setBusy] = useState(null); // 'run' | 'submit' | null
-  const [outcome, setOutcome] = useState(null);
+  const [busy, setBusy] = useState(false); // AI review chal raha hai
+  const [running, setRunning] = useState(false); // browser me code chal raha hai
+  const [review, setReview] = useState(null);
+  const [runResults, setRunResults] = useState(null);
   const [error, setError] = useState('');
   const [history, setHistory] = useState([]);
 
@@ -59,7 +70,8 @@ export default function Problem() {
   useEffect(() => {
     let cancelled = false;
     setProblem(null);
-    setOutcome(null);
+    setReview(null);
+    setRunResults(null);
     setLoadError('');
     api(`/problems/${slug}`)
       .then((d) => {
@@ -76,6 +88,11 @@ export default function Problem() {
     };
   }, [slug, loadHistory]);
 
+  // Python chuna hai to uska runtime pehle se download kar lo
+  useEffect(() => {
+    if (language === 'python') preloadPython();
+  }, [language]);
+
   if (loadError) {
     return (
       <div className="mx-auto max-w-xl px-4 py-24 text-center">
@@ -88,26 +105,52 @@ export default function Problem() {
   }
   if (!problem) return <div className="px-4 py-24 text-center text-muted">Loading...</div>;
 
-  async function execute(kind) {
+  const canRun = BROWSER_LANGUAGES.includes(language);
+  const working = busy || running;
+
+  // Sample tests browser me chalao (hidden tests yahan nahi aate)
+  async function handleRun() {
     setError('');
-    setOutcome(null);
-    setBusy(kind);
+    setReview(null);
+    setRunResults(null);
+    setRunning(true);
     try {
-      const data = await api(`/problems/${slug}/${kind}`, {
-        method: 'POST',
-        body: { language, code: codes[language] || '' },
-      });
-      setOutcome({
-        kind,
-        verdict: data.verdict ?? data.submission.verdict,
-        results: data.results,
-        submission: data.submission,
-      });
-      if (kind === 'submit') loadHistory();
+      const results = [];
+      for (const s of problem.samples) {
+        const r = await runInBrowser(language, codes[language] || '', s.input);
+        results.push({
+          input: s.input,
+          expected: s.expectedOutput,
+          output: r.stdout,
+          error: r.timedOut ? 'Time limit: your code ran for more than 5 seconds.' : r.stderr,
+          passed: !r.timedOut && sameOutput(r.stdout, s.expectedOutput),
+        });
+        if (r.timedOut) break; // ek test me atak gaya to baaki me bhi atkega
+      }
+      setRunResults(results);
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(null);
+      setRunning(false);
+    }
+  }
+
+  async function handleReview() {
+    setError('');
+    setReview(null);
+    setRunResults(null);
+    setBusy(true);
+    try {
+      const data = await api(`/problems/${slug}/review`, {
+        method: 'POST',
+        body: { language, code: codes[language] || '' },
+      });
+      setReview(data.review);
+      loadHistory();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -116,7 +159,8 @@ export default function Problem() {
     setCodes((c) => ({ ...c, [s.language]: s.code }));
   }
 
-  const v = outcome && VERDICT[outcome.verdict];
+  const good = review?.verdict === 'LIKELY_CORRECT';
+  const passedRuns = runResults ? runResults.filter((r) => r.passed).length : 0;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8">
@@ -135,20 +179,16 @@ export default function Problem() {
 
           {history.length > 0 && (
             <section className="mt-8">
-              <h2 className="font-display text-lg font-bold">Your submissions</h2>
+              <h2 className="font-display text-lg font-bold">Your reviews</h2>
               <ul className="mt-3 divide-y divide-line rounded-2xl border border-line bg-paper text-sm">
                 {history.map((s) => (
                   <li key={s.id} className="flex items-center justify-between gap-3 p-3">
                     <div className="min-w-0">
                       <p className="font-medium">
-                        {VERDICT[s.verdict]?.label || s.verdict}{' '}
-                        <span className="font-normal text-muted">
-                          ({s.passedCount}/{s.totalCount})
-                        </span>
+                        {s.verdict === 'ACCEPTED' ? 'Looks correct' : 'Needs work'}
                       </p>
                       <p className="text-xs text-muted">
                         {s.language}, {formatDate(s.createdAt)}
-                        {s.runtimeMs != null && `, ${s.runtimeMs} ms`}
                       </p>
                     </div>
                     <button
@@ -186,19 +226,20 @@ export default function Problem() {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => execute('run')}
-                disabled={busy !== null}
-                className="rounded-lg border border-line bg-paper px-4 py-1.5 text-sm font-semibold transition hover:border-ink disabled:opacity-60"
+                onClick={handleRun}
+                disabled={working || !canRun}
+                title={canRun ? 'Run the sample tests in your browser' : 'Java cannot run in the browser. Use Review my code.'}
+                className="rounded-lg border border-line bg-paper px-4 py-1.5 text-sm font-semibold transition hover:border-ink disabled:opacity-50"
               >
-                {busy === 'run' ? 'Running...' : 'Run'}
+                {running ? 'Running...' : 'Run'}
               </button>
               <button
                 type="button"
-                onClick={() => execute('submit')}
-                disabled={busy !== null}
+                onClick={handleReview}
+                disabled={working}
                 className="rounded-lg bg-signal px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-ink disabled:opacity-60"
               >
-                {busy === 'submit' ? 'Submitting...' : 'Submit'}
+                {busy ? 'Reviewing...' : 'Review my code'}
               </button>
             </div>
           </div>
@@ -221,12 +262,20 @@ export default function Problem() {
             />
           </div>
           <p className="mt-2 text-xs text-muted">
-            Run tests the sample cases. Submit also runs hidden cases and saves your result.
+            Run tests the sample cases in your browser (Python and JavaScript). Review my code asks the AI,
+            and works for Java too.
           </p>
 
+          {running && (
+            <p role="status" className="mt-3 text-sm text-muted">
+              {language === 'python'
+                ? 'Running. The first Python run loads it in your browser (about 10 MB), so give it a few seconds.'
+                : 'Running your code...'}
+            </p>
+          )}
           {busy && (
             <p role="status" className="mt-3 text-sm text-muted">
-              Running your code. This can take up to 30 seconds.
+              The AI is reading your code. This can take up to a minute.
             </p>
           )}
           {error && (
@@ -235,36 +284,55 @@ export default function Problem() {
             </p>
           )}
 
-          {outcome && (
+          {runResults && (
             <section className="mt-4">
-              <div className={`rounded-xl px-4 py-3 ${v ? v.cls : 'bg-chalk'}`}>
-                <p className="font-display text-lg font-bold">{v ? v.label : outcome.verdict}</p>
-                {outcome.submission && (
-                  <p className="text-sm">
-                    {outcome.submission.passedCount} of {outcome.submission.totalCount} tests passed
-                    {outcome.submission.runtimeMs != null && `, ${outcome.submission.runtimeMs} ms`}
-                  </p>
-                )}
+              <div
+                className={`rounded-xl px-4 py-3 ${
+                  passedRuns === runResults.length ? 'bg-mint/25' : 'bg-coral/20'
+                }`}
+              >
+                <p className="font-display text-lg font-bold">
+                  {passedRuns} of {problem.samples.length} sample tests passed
+                </p>
+                <p className="text-sm">Hidden cases are not checked here. Use Review my code for a full check.</p>
               </div>
-
               <ul className="mt-3 space-y-3">
-                {outcome.results.map((r, i) => (
+                {runResults.map((r, i) => (
                   <li key={i} className="rounded-xl border border-line bg-paper p-3 text-sm">
                     <p className="font-semibold">
-                      {r.hidden ? `Hidden test ${i + 1}` : `Test ${i + 1}`}:{' '}
-                      {r.passed ? 'Passed' : 'Failed'}
+                      Test {i + 1}: {r.passed ? 'Passed' : 'Failed'}
                     </p>
-                    {!r.hidden && (
-                      <div className="mt-2 space-y-2">
-                        <Block label="Input" text={r.input} />
-                        <Block label="Expected" text={r.expected} />
-                        <Block label="Your output" text={r.output} />
-                        {r.error && <Block label="Error" text={r.error} />}
-                      </div>
-                    )}
+                    <div className="mt-2 space-y-2">
+                      <Block label="Input" text={r.input} />
+                      <Block label="Expected" text={r.expected} />
+                      <Block label="Your output" text={r.output} />
+                      {r.error && <Block label="Error" text={r.error} />}
+                    </div>
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+
+          {review && (
+            <section className="mt-4 rounded-2xl border border-line bg-paper p-4">
+              <div className={`rounded-xl px-4 py-3 ${good ? 'bg-mint/25' : 'bg-coral/20'}`}>
+                <p className="font-display text-lg font-bold">{good ? 'Looks correct' : 'Needs work'}</p>
+                <p className="text-sm">{review.summary}</p>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-2 text-sm">
+                <span className="rounded-full bg-chalk px-3 py-1">Time: {review.timeComplexity}</span>
+                <span className="rounded-full bg-chalk px-3 py-1">Space: {review.spaceComplexity}</span>
+              </div>
+
+              <List title="Bugs" items={review.bugs} />
+              <List title="Edge cases to check" items={review.edgeCases} />
+              <List title="Suggestions" items={review.suggestions} />
+
+              <p className="mt-4 text-xs text-muted">
+                This is an AI review. Your code was not run, so the AI can be wrong. Test it yourself too.
+              </p>
             </section>
           )}
         </div>

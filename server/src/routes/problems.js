@@ -10,6 +10,7 @@ const { z } = require('zod');
 const prisma = require('../lib/prisma');
 const { requireAuth } = require('../middleware/auth');
 const { runTests, toVerdict } = require('../services/judge0');
+const { reviewCode } = require('../services/codeReview');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -182,6 +183,53 @@ router.post('/:slug/submit', async (req, res, next) => {
     });
   } catch (err) {
     if (err.code === 'RUNNER_UNAVAILABLE') return res.status(503).json({ error: err.message });
+    next(err);
+  }
+});
+// POST /api/problems/:slug/review  ->  AI code judge karta hai (code run nahi hota)
+router.post('/:slug/review', async (req, res, next) => {
+  try {
+    const parsed = runSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+    if (tooSoon(req.user.userId)) {
+      return res.status(429).json({ error: 'Wait a few seconds before submitting again.' });
+    }
+
+    const problem = await prisma.codingProblem.findUnique({
+      where: { slug: req.params.slug },
+      include: { testCases: { where: { isHidden: false } } },
+    });
+    if (!problem) return res.status(404).json({ error: 'Problem not found' });
+
+    let review;
+    try {
+      review = await reviewCode({
+        problem,
+        language: parsed.data.language,
+        code: parsed.data.code,
+        samples: problem.testCases,
+      });
+    } catch {
+      // AI fail hua: user ko saaf message, aur kuch save nahi hota
+      return res.status(503).json({ error: 'AI review is not available right now. Try again in a minute.' });
+    }
+
+    const verdict = review.verdict === 'LIKELY_CORRECT' ? 'ACCEPTED' : 'WRONG_ANSWER';
+    const submission = await prisma.codeSubmission.create({
+      data: {
+        userId: req.user.userId,
+        problemId: problem.id,
+        language: parsed.data.language,
+        code: parsed.data.code,
+        verdict,
+        passedCount: 0,
+        totalCount: 0, // test nahi chale, isliye 0
+        aiReview: review,
+      },
+    });
+
+    res.status(201).json({ submission: { id: submission.id, verdict }, review });
+  } catch (err) {
     next(err);
   }
 });
