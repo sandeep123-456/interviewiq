@@ -6,6 +6,8 @@ import Login from './pages/Login';
 import NewInterview from './pages/NewInterview';
 import Interview from './pages/Interview';
 import History from './pages/History';
+import Problems from './pages/Problems';
+import Problem from './pages/Problem';
 
 // Jo pages abhi nahi bane unke liye temporary page, taaki buttons 404 na dein.
 function Placeholder({ title }) {
@@ -46,6 +48,22 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <History />
+              </ProtectedRoute>
+            }
+          />
+                    <Route
+            path="/problems"
+            element={
+              <ProtectedRoute>
+                <Problems />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/problems/:slug"
+            element={
+              <ProtectedRoute>
+                <Problem />
               </ProtectedRoute>
             }
           />

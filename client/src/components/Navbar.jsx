@@ -37,6 +37,12 @@ export default function Navbar() {
               {user.creditBalance}
             </Link>
             <Link
+              to="/problems"
+              className="hidden text-sm font-medium text-muted hover:text-ink sm:block"
+            >
+              Practice
+            </Link>
+            <Link
               to="/history"
               className="hidden text-sm font-medium text-muted hover:text-ink sm:block"
             >
@@ -61,7 +67,7 @@ export default function Navbar() {
               Log in
             </Link>
             <Link
-              to="/login"
+              to="/login?mode=register"
               className="rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-white hover:bg-signal"
             >
               Sign up

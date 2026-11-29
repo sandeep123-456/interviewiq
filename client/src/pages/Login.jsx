@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 const inputClass =
@@ -7,17 +7,24 @@ const inputClass =
 
 export default function Login() {
   const { user, loading, login, register } = useAuth();
-  const [mode, setMode] = useState('login'); // 'login' ya 'register'
+  const [params, setParams] = useSearchParams();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Mode seedha URL se: /login?mode=register = signup, baaki sab login.
+  // State me nahi rakha, taaki Navbar ke links se URL badalte hi form bhi badal jaye.
+  const isLogin = params.get('mode') !== 'register';
+
+  // Form badalne par purana error hata do
+  useEffect(() => {
+    setError('');
+  }, [isLogin]);
+
   // Pehle se logged in hai to login page dikhane ka matlab nahi
   if (!loading && user) return <Navigate to="/interview/new" replace />;
-
-  const isLogin = mode === 'login';
 
   async function handleSubmit(e) {
     e.preventDefault(); // page reload hone se roko
@@ -111,10 +118,7 @@ export default function Login() {
         {isLogin ? 'New here? ' : 'Already have an account? '}
         <button
           type="button"
-          onClick={() => {
-            setMode(isLogin ? 'register' : 'login');
-            setError('');
-          }}
+          onClick={() => setParams(isLogin ? { mode: 'register' } : {})}
           className="font-semibold text-signal hover:underline"
         >
           {isLogin ? 'Create an account' : 'Log in'}
